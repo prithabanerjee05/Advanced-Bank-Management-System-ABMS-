@@ -109,7 +109,8 @@ CREATE TABLE IF NOT EXISTS quarantine_queue (
     INDEX idx_quarantine_created (created_at)
 ) ENGINE=InnoDB;
 
--- 6. Safe Seed for Admin (Inserts admin user only if absent)
-INSERT INTO users (username, password_hash, password_salt, role, full_name, email, phone, government_id, address, status)
-SELECT 'admin', 'ca2b2a63200ff928236d2e6fcdd8dd3f421f11c3496c561494aebe64f2759e66', 'adminsalt01', 'ADMIN', 'System Administrator', 'admin@bms-bank.com', '+1-555-0100', 'GOV-ADMIN-001', 'ABMS Corporate HQ, Suite 100', 'ACTIVE'
-WHERE NOT EXISTS (SELECT 1 FROM users WHERE username = 'admin');
+-- 6. Production Administrator Account
+-- No static default administrator password is seeded in production.
+-- On first startup with the 'prod' profile, AdminBootstrapRunner checks whether
+-- an ADMIN user exists; if none exists, it creates one using ADMIN_INITIAL_PASSWORD
+-- hashed with BCrypt (work factor 12).

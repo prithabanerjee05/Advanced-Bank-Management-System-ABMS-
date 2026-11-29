@@ -14,6 +14,7 @@ import com.bms.backend.repository.AccountRepository;
 import com.bms.backend.repository.UserRepository;
 import com.bms.backend.security.JwtService;
 import com.bms.backend.security.LegacySaltedSha256PasswordEncoder;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,7 +26,8 @@ public class AuthService {
 
     private final UserRepository userRepository;
     private final AccountRepository accountRepository;
-    private final LegacySaltedSha256PasswordEncoder passwordEncoder;
+    private final PasswordEncoder passwordEncoder;
+    private final LegacySaltedSha256PasswordEncoder legacyPasswordEncoder;
     private final JwtService jwtService;
     private final AuditService auditService;
     private final Random random = new Random();
@@ -33,12 +35,14 @@ public class AuthService {
     public AuthService(
             UserRepository userRepository,
             AccountRepository accountRepository,
-            LegacySaltedSha256PasswordEncoder passwordEncoder,
+            PasswordEncoder passwordEncoder,
+            LegacySaltedSha256PasswordEncoder legacyPasswordEncoder,
             JwtService jwtService,
             AuditService auditService) {
         this.userRepository = userRepository;
         this.accountRepository = accountRepository;
         this.passwordEncoder = passwordEncoder;
+        this.legacyPasswordEncoder = legacyPasswordEncoder;
         this.jwtService = jwtService;
         this.auditService = auditService;
     }
@@ -60,13 +64,34 @@ public class AuthService {
             throw new BankingException("Your account is suspended. Please contact bank administration.");
         }
 
-        boolean passwordValid = passwordEncoder.verifyHash(
-                request.getPassword(), user.getPasswordSalt(), user.getPasswordHash());
+        boolean passwordValid = false;
+        boolean isLegacy = false;
+        String storedHash = user.getPasswordHash();
+
+        if (storedHash != null && (storedHash.startsWith("$2a$") || storedHash.startsWith("$2b$") || storedHash.startsWith("$2y$"))) {
+            // BCrypt account verification
+            passwordValid = passwordEncoder.matches(request.getPassword(), storedHash);
+        } else {
+            // Legacy salted SHA-256 verification
+            passwordValid = legacyPasswordEncoder.verifyHash(
+                    request.getPassword(), user.getPasswordSalt(), storedHash);
+            isLegacy = true;
+        }
 
         if (!passwordValid) {
             auditService.log(user, "LOGIN_FAILED", "USER", user.getUserId(),
                     "{\"reason\": \"Invalid password\"}", clientIp, AuditSeverity.WARNING);
             throw new BankingException("Invalid username or password.");
+        }
+
+        // Automatic transparent upgrade: If successfully verified via legacy SHA-256, upgrade to BCrypt (cost factor 12)
+        if (isLegacy) {
+            String newBcryptHash = passwordEncoder.encode(request.getPassword());
+            user.setPasswordHash(newBcryptHash);
+            user.setPasswordSalt(""); // Satisfies NOT NULL constraint with empty string for BCrypt
+            userRepository.save(user);
+            auditService.log(user, "PASSWORD_UPGRADED_BCRYPT", "USER", user.getUserId(),
+                    "{\"reason\": \"Transparent migration from SHA-256 to BCrypt\"}", clientIp, AuditSeverity.INFO);
         }
 
         auditService.log(user, "LOGIN_SUCCESS", "USER", user.getUserId(),
@@ -85,8 +110,9 @@ public class AuthService {
             throw new BankingException("Email already registered.");
         }
 
-        String salt = passwordEncoder.generateSalt();
-        String passwordHash = passwordEncoder.hashPassword(request.getPassword(), salt);
+        // New registrations always use BCrypt (factor 12)
+        String passwordHash = passwordEncoder.encode(request.getPassword());
+        String salt = ""; // Empty string satisfies NOT NULL constraint for BCrypt-hashed records
 
         User user = new User(
                 request.getUsername(), passwordHash, salt,

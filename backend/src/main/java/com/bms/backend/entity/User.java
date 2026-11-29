@@ -36,10 +36,9 @@ public class User {
     @Column(name = "password_hash", nullable = false, length = 128)
     private String passwordHash;
 
-    @NotBlank
     @Size(max = 64)
     @Column(name = "password_salt", nullable = false, length = 64)
-    private String passwordSalt;
+    private String passwordSalt = "";
 
     @Enumerated(EnumType.STRING)
     @Column(name = "role", nullable = false, length = 20)
